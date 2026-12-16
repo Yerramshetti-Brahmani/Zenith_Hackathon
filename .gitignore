@@ -1,0 +1,16 @@
+# data and heavy artefacts stay out of the repo/zip
+data/
+models/
+score.json
+*.zip
+
+# environments and secrets
+.env
+.venv/
+venv/
+node_modules/
+
+# python noise
+__pycache__/
+*.pyc
+.ipynb_checkpoints/

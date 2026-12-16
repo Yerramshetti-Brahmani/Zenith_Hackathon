@@ -1,0 +1,51 @@
+# R5 — Voice-of-Store Engine (Saffron Retail Group)
+
+Turning Saffron Retail's messy, multi-channel, multilingual feedback stream into a
+prioritised weekly action list routed to the right owner.
+
+Team: Zenith '26 (track RT-05 / R5).
+
+## Status
+
+Phase 0 — pipeline scaffold. A valid baseline submission exists in `submission/`
+and `evaluate.py` runs against it. All code lives in `FULL_CODE/`.
+
+## Layout
+
+```
+R5_Voice_of_Store_Engine/
+├── README.md            this file (our own readme)
+├── PACK_README.md       the original pack readme, kept for reference
+├── submission/
+│   ├── R5_predictions.csv      one predicted label per feedback record
+│   ├── R5_emerging_flags.csv   weekly emerging-issue flags with evidence ids
+│   └── detector_cmd.txt        one-line causal detector command
+├── FULL_CODE/           all of our code (classifier, detector, reports, app)
+├── evaluate.py          official scorer (part of the pack)
+├── baseline/            pack baseline (reference only)
+├── sample_submission/   pack sample (reference only)
+└── data/                pack data — NOT committed (see below)
+```
+
+## Getting the data
+
+The pack's `data/` folder is git-ignored to keep the repo light. Unzip
+`R5_Voice_of_Store_Engine.zip` so that `data/feedback.csv`,
+`data/feedback_labels_train.csv`, `data/issue_taxonomy.csv`,
+`data/store_master.csv`, `data/week_calendar.csv` and
+`data/emerging_incidents_train.csv` sit next to this README. `evaluate.py`
+expects `data/` in the same place.
+
+## Running
+
+To be filled in as phases land:
+
+- Score the current submission against the public labels:
+  `python evaluate.py --submission submission/R5_predictions.csv --truth data/feedback_labels_train.csv`
+
+## Causality statement
+
+Our emerging-issue flags are computed causally: each week's flags use only
+feedback with `created_at` up to that week's Sunday, and the submitted
+`R5_emerging_flags.csv` is produced by running the same detector command week by
+week over the stream.
