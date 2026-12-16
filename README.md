@@ -38,10 +38,21 @@ expects `data/` in the same place.
 
 ## Running
 
-To be filled in as phases land:
+Python setup (the system Python 3.14 lacks prebuilt wheels for some packages,
+so we use a project venv on Python 3.12, created with `uv`):
 
+    uv venv --python 3.12 .venv
+    uv pip install --python .venv\Scripts\python.exe pandas numpy scikit-learn
+
+(If your network is slow, set `UV_HTTP_TIMEOUT=600` first.)
+
+- Regenerate the submission from the baseline (reference):
+  `.venv\Scripts\python.exe baseline\baseline.py`
 - Score the current submission against the public labels:
-  `python evaluate.py --submission submission/R5_predictions.csv --truth data/feedback_labels_train.csv`
+  `.venv\Scripts\python.exe evaluate.py --submission submission/R5_predictions.csv --truth data/feedback_labels_train.csv`
+- Read the score: `python -m json.tool score.json`
+
+`streamlit` and `plotly` are needed only for the demo app (Phase 6).
 
 ## Causality statement
 
