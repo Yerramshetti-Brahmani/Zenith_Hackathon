@@ -38,6 +38,19 @@ expects `data/` in the same place.
 
 ## Running
 
+Reproduce the whole submission (predictions, flags, detector command):
+
+    .venv\Scripts\python.exe FULL_CODE\pipeline.py --data data --out submission\R5_predictions.csv
+    .venv\Scripts\python.exe FULL_CODE\generate_flags.py
+
+Score it against the public labels:
+
+    .venv\Scripts\python.exe evaluate.py --submission submission\R5_predictions.csv --truth data\feedback_labels_train.csv
+
+Detector command (the line in `submission/detector_cmd.txt`), single-week causal run:
+
+    python FULL_CODE/detect.py --feedback {feedback} --as-of {asof} --out {out}
+
 Python setup (the system Python 3.14 lacks prebuilt wheels for some packages,
 so we use a project venv on Python 3.12, created with `uv`):
 
