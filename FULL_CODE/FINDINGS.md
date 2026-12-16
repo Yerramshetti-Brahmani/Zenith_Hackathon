@@ -1,5 +1,21 @@
 # Phase 1 data findings
 
+## Phase 2 addendum: store resolution results
+
+- Blank-store rows: 10,999 (27.7% of stream). Staff notes always carry `store_id`.
+- Resolver (`FULL_CODE/store_resolver.py`) recovers 3,652 of them (33.2%):
+  full store name in text (841), unique locality mention (2,811).
+- After resolution, 81.5% of all records have a known store; the remaining
+  18.5% are genuinely store-less texts.
+- Every locality in `store_master.csv` is unique to one store (no ambiguous
+  localities), so unique-locality matching is sound and format hints are never
+  needed.
+- Case-insensitive scan of still-unresolved texts finds **zero** locality
+  mentions anywhere, so exact matching already captures everything resolvable;
+  fuzzy/typo matching would add nothing. Unresolved blank texts are order/app/
+  payment style complaints or chain-level chatter (see samples), which the
+  annotation guideline treats as routable via IT23-IT29 without a store.
+
 ## Stream basics
 
 - rows: 39769; unique feedback_id: 39769
