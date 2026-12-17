@@ -53,13 +53,17 @@ def build_store_tables(stores: pd.DataFrame) -> dict:
 
 
 def resolve_store_ids(fb: pd.DataFrame, tables: dict) -> pd.DataFrame:
-    """Return fb with store_id_eff / store_region / store_format / resolution."""
+    """Return fb with store_id_eff / store_region / store_format / resolution.
+
+    Locality matching uses word boundaries so generic words inside a text
+    ("without any store") cannot impersonate a locality name.
+    """
     out = fb.copy()
     low = out.text.str.lower()
     eff, how = [], []
     name_tab = tables["full_names"]
     loc_tab = tables["by_loc"]
-    fmt_tab = tables["format_loc"]
+    loc_res = {l: re.compile(r"\b" + re.escape(l) + r"\b") for l in loc_tab}
     for sid, txt in zip(out.store_id, low):
         if sid:
             eff.append(sid)
@@ -72,25 +76,11 @@ def resolve_store_ids(fb: pd.DataFrame, tables: dict) -> pd.DataFrame:
                 store, tag = s, "full_name"
                 break
         if not store:
-            for word in FORMAT_WORDS:
-                i = txt.find(word)
-                if i >= 0:
-                    rest = txt[i + len(word):].lstrip(" ,:-")
-                    for l, sids in loc_tab.items():
-                        if rest.startswith(l) or (l and f" {l}" in rest[: len(l) + 2]):
-                            if (word, l) in fmt_tab:
-                                store, tag = fmt_tab[(word, l)], "format_hint"
-                                break
-                    if store:
-                        break
-        if not store:
-            # locality alone, only when unambiguous
-            hits = {s for l, sids in loc_tab.items() if l and l in txt for s in sids}
+            hits = {s for l, rx in loc_res.items() if rx.search(txt)
+                    for s in loc_tab[l]}
             if len(hits) == 1:
                 store = next(iter(hits))
                 tag = "locality_unique"
-            elif len(hits) > 1:
-                tag = "ambiguous_locality"
         eff.append(store)
         how.append(tag)
     out["store_id_eff"] = eff

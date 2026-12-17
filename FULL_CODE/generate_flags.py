@@ -10,7 +10,7 @@ import pandas as pd
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from detect import RECENT_GAP, TOP_K, detect_week, train_all  # noqa: E402
+from detect import TOP_K, detect_week, train_all  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,20 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def main() -> None:
     res, cal = train_all(ROOT / "data")
     rows = []
-    recent: set = set()
-    recent_by_week: dict = {}
     for wk_start in cal.week_start:
         sub = res[res.week_start == wk_start]
         if sub.empty:
             continue
-        flags, _ = detect_week(res, cal, wk_start, top_k=TOP_K, recent=recent)
-        for f in flags:
-            recent_by_week.setdefault(wk_start, []).append((f["store_id"], f["issue_type_id"]))
-        # refresh the rolling dedup window
-        recent = set()
-        ordered = sorted(recent_by_week)
-        for w in ordered[-RECENT_GAP:]:
-            recent.update(recent_by_week[w])
+        # No cross-week state: each week's flags are computed exactly as the
+        # detector command would compute them in isolation (jury reproducibility).
+        flags, _ = detect_week(res, cal, wk_start, top_k=TOP_K)
         rows.extend(flags)
     out = pd.DataFrame(rows, columns=["as_of_week_start", "store_id",
                                       "issue_type_id", "confidence",

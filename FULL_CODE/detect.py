@@ -108,7 +108,7 @@ def detect_week(res: pd.DataFrame, cal: pd.DataFrame, asof: str,
 
     keys = set(wk_conf) | {k for k, v in wk_cue.items() if len(v) >= 2}
     scored = []
-    for key in keys:
+    for key in sorted(keys):
         store, itype = key
         ids = list(dict.fromkeys(wk_conf.get(key, []) + wk_cue.get(key, [])[:3]))
         c, cue = len(wk_conf.get(key, [])), len(wk_cue.get(key, []))
@@ -132,7 +132,7 @@ def detect_week(res: pd.DataFrame, cal: pd.DataFrame, asof: str,
             if b == 0:
                 score = max(score, 6.0)  # onset-style high-floor candidate
         scored.append((score, store, itype, ids, cue))
-    scored.sort(key=lambda t: -t[0])
+    scored.sort(key=lambda t: (-t[0], t[1], t[2]))  # deterministic tie-break
     hi = [r for r in scored if r[2] in HIGH_FLOOR_TYPES]
     lo = [r for r in scored if r[2] not in HIGH_FLOOR_TYPES]
     # confident-classifier evidence beats keyword-cue evidence; rank accordingly
@@ -143,11 +143,10 @@ def detect_week(res: pd.DataFrame, cal: pd.DataFrame, asof: str,
     def take(bucket):
         for r in bucket:
             key = (r[1], r[2])
-            if key not in seen and key not in recent and r not in ordered:
+            if key not in seen and r not in ordered:
                 ordered.append(r)
                 return
     flags, seen = [], set()
-    recent = recent or set()
     take([r for r in hi if r[4] == 0])
     ramp = {(r[1], r[2]): prior_week_counts.get((r[1], r[2]), 0) for r in hi}
     take([r for r in hi if ramp.get((r[1], r[2]), 0) >= 1])
