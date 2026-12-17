@@ -43,6 +43,15 @@ Reproduce the whole submission (predictions, flags, detector command):
     .venv\Scripts\python.exe FULL_CODE\pipeline.py --data data --out submission\R5_predictions.csv
     .venv\Scripts\python.exe FULL_CODE\generate_flags.py
 
+Generate regional briefs, routing table and precision statement
+(reads submission outputs and score.json; no training):
+
+    .venv\Scripts\python.exe FULL_CODE\briefs.py
+
+Run the invariant test suite (do this before every commit):
+
+    .venv\Scripts\python.exe FULL_CODE\run_checks.py
+
 Score it against the public labels:
 
     .venv\Scripts\python.exe evaluate.py --submission submission\R5_predictions.csv --truth data\feedback_labels_train.csv
