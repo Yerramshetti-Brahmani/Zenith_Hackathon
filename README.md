@@ -52,6 +52,10 @@ Run the invariant test suite (do this before every commit):
 
     .venv\Scripts\python.exe FULL_CODE\run_checks.py
 
+Demo app (Streamlit command centre; needs `streamlit` and `plotly` in the venv):
+
+    .venv\Scripts\python.exe -m streamlit run FULL_CODE\app.py
+
 Score it against the public labels:
 
     .venv\Scripts\python.exe evaluate.py --submission submission\R5_predictions.csv --truth data\feedback_labels_train.csv
