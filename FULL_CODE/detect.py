@@ -19,6 +19,7 @@ import pandas as pd
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pipeline import load_pack, prep, train_type_model  # noqa: E402
+from store_normalization import normalised_baseline  # noqa: E402
 
 HIST = 8          # weeks of history behind a series baseline
 MIN_EVID = 2      # cited records needed for a flaggable (store, type)
@@ -105,6 +106,11 @@ def detect_week(res: pd.DataFrame, cal: pd.DataFrame, asof: str,
     pl_conf, pl_cue = buckets(prior_last)
     prior_week_counts = {k: len(pl_conf.get(k, [])) + len(pl_cue.get(k, []))
                          for k in set(pl_conf) | set(pl_cue)}
+    exposure_map = (
+        res.drop_duplicates("store_id_eff")
+        .set_index("store_id_eff")["store_exposure"]
+        .to_dict()
+    )
 
     keys = set(wk_conf) | {k for k, v in wk_cue.items() if len(v) >= 2}
     scored = []
@@ -117,7 +123,12 @@ def detect_week(res: pd.DataFrame, cal: pd.DataFrame, asof: str,
         if itype not in CUES and c < MIN_EVID:
             continue
         b = (len(pr_conf.get(key, [])) + 0.5 * len(pr_cue.get(key, []))) / n_prior_weeks
-        if not ((b <= 0.35 and c >= 2) or (c + cue) >= GROWTH * max(b, 0.4)):
+        exposure = exposure_map.get(store)
+        c_norm, b_norm = normalised_baseline(c + cue, b, exposure)
+        # Missing/invalid exposure is reported as a raw-count fallback by
+        # normalised_baseline(); this avoids inventing a denominator.
+        if not ((b_norm <= 0.35 and c_norm >= 2)
+                or c_norm >= GROWTH * max(b_norm, 0.4)):
             continue
         cn = int(chain_now.get(itype, 0))
         cpw = float(chain_prior.get(itype, 0.0))

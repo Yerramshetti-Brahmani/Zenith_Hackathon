@@ -22,6 +22,7 @@ import pandas as pd
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store_resolver import build_store_tables, resolve_store_ids  # noqa: E402
+from store_normalization import add_store_exposure  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(__file__).resolve().parent / "output"
@@ -57,8 +58,13 @@ def main() -> None:
     res["week_start"] = monday.dt.strftime("%Y-%m-%d")
     res["norm"] = res.text.str.lower().str.slice(0, 400)
     m = res.merge(pred, on="feedback_id", how="left")
-    m = m.merge(stores[["store_id", "region", "store_name"]],
+    m = m.merge(stores[["store_id", "region", "store_name",
+                        "size_sqft", "avg_weekly_footfall"]],
                 left_on="store_id_eff", right_on="store_id", how="left")
+    exposed_stores = add_store_exposure(stores).set_index("store_id")
+    m["store_exposure"] = m.store_id_eff.map(
+        exposed_stores["store_exposure"].to_dict()
+    )
     flag_keys = set(zip(flags.as_of_week_start, flags.store_id, flags.issue_type_id))
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -80,23 +86,50 @@ def main() -> None:
             ranked = []
             for it, n in cur.items():
                 sev = wkr[wkr.issue_type_id == it].severity.iloc[0]
-                stores_hit = sorted(wkr[wkr.issue_type_id == it].store_name
-                                    .dropna().unique())
+                hit_rows = wkr[wkr.issue_type_id == it]
+                stores_hit = sorted(hit_rows.store_name.dropna().unique())
+                hit_store_ids = sorted(hit_rows.store_id_eff.dropna().unique())
+                exposure = sum(
+                    exposed_stores.loc[sid, "store_exposure"]
+                    for sid in hit_store_ids
+                    if sid in exposed_stores.index
+                    and pd.notna(exposed_stores.loc[sid, "store_exposure"])
+                )
+                normalised_n = (n * 10_000 / exposure
+                                if exposure > 0 else None)
                 emerging = any((ws, s, it) in flag_keys
                                for s in wkr[wkr.issue_type_id == it].store_id_eff)
-                ratio = (n / old[it]) if it in old else None
+                old_hit_rows = prr[prr.issue_type_id == it]
+                old_store_ids = sorted(old_hit_rows.store_id_eff.dropna().unique())
+                old_exposure = sum(
+                    exposed_stores.loc[sid, "store_exposure"]
+                    for sid in old_store_ids
+                    if sid in exposed_stores.index
+                    and pd.notna(exposed_stores.loc[sid, "store_exposure"])
+                )
+                old_normalised = (old[it] * 10_000 / old_exposure
+                                  if it in old and old_exposure > 0 else None)
+                ratio = ((normalised_n / old_normalised)
+                         if normalised_n is not None and old_normalised not in (None, 0)
+                         else None)
                 arrow = "new" if ratio is None else (
                     "UP" if ratio >= 1.2 else ("DOWN" if ratio <= 0.8 else "FLAT"))
                 quotes = (wkr[wkr.issue_type_id == it]
                           .sort_values("norm").norm.head(2).tolist())
-                ranked.append((n * SEV_W.get(sev, 1), it, n, sev, stores_hit,
-                               arrow, emerging, quotes))
+                rank_volume = normalised_n if normalised_n is not None else n
+                ranked.append((rank_volume * SEV_W.get(sev, 1), it, n, sev,
+                               stores_hit, arrow, emerging, quotes, normalised_n,
+                               exposure))
             ranked.sort(key=lambda r: (-r[0], r[1]))
             end = cal.loc[cal.week_start == ws, "week_end"].iloc[0]
             lines = [f"# {region} Region — weekly brief ({ws} to {end})", "",
                      "Top issues this week (severity-weighted, de-duplicated):", ""]
-            for i, (_, it, n, sev, hits, arrow, emerging, quotes) in enumerate(ranked[:5], 1):
-                lines.append(f"{i}. **{tname.get(it, it)}** ({it}) — {n} distinct reports; "
+            for i, (_, it, n, sev, hits, arrow, emerging, quotes,
+                    normalised_n, exposure) in enumerate(ranked[:5], 1):
+                volume_text = (f"{normalised_n:.1f} reports per 10k exposure"
+                               if normalised_n is not None
+                               else f"{n} distinct reports; raw fallback (metadata unavailable)")
+                lines.append(f"{i}. **{tname.get(it, it)}** ({it}) — {volume_text}; "
                              f"severity {sev}; stores: {len(hits)}"
                              f"{' (' + ', '.join(hits[:3]) + ')' if hits else ''}; "
                              f"trend {arrow} vs last week"
