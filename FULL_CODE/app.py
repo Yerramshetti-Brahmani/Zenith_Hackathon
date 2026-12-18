@@ -1,13 +1,19 @@
-"""Phase 6: Streamlit demo app — Saffron Voice-of-Store command centre.
+"""Saffron Pulse — Streamlit demo app (retail intelligence & early warning).
 
 Local run (pack data present):
     .venv\\Scripts\\python.exe -m streamlit run FULL_CODE\\app.py
 Streamlit Cloud run (no data/ folder in the clone): the app automatically falls
 back to the committed FULL_CODE/demo/ bundle (aggregates + cited evidence rows
 + master files + flags), so the deployment needs nothing from the pack.
+
+Visual redesign of the same functionality: identical data sources, no change to
+predictions, flags, briefs or routing. Weeks render as "Week N" labels mapped
+from week_calendar.csv; the underlying dates stay in captions and record views.
 """
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -18,7 +24,17 @@ FC = ROOT / "FULL_CODE"
 DATA = ROOT / "data"
 DEMO = FC / "demo"
 
-st.set_page_config(page_title="Saffron Voice-of-Store", layout="wide")
+st.set_page_config(page_title="Saffron Pulse", page_icon=":material/monitoring:",
+                   layout="wide")
+
+PAGES = ["Overview", "Store intelligence", "Emerging alerts",
+         "Feedback explorer", "Action centre", "Regional reports",
+         "Model trust centre"]
+SEV_W = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+SEV_COLOR = {"critical": "#D9534F", "high": "#E7A23B", "medium": "#123D32",
+             "low": "#89938D"}
+CAT_COLORS = ["#17866A", "#123D32", "#E7A23B", "#D9534F", "#89938D", "#202824",
+              "#3E8E75", "#B7C4BC", "#5F8F80", "#2E5A4C"]
 
 
 @st.cache_data(show_spinner=False)
@@ -32,107 +48,420 @@ def load():
     flags = pd.read_csv(ROOT / "submission" / "R5_emerging_flags.csv"
                         if full else base / "flags.csv",
                         dtype=str, keep_default_na=False)
-    routing = pd.read_csv(FC / "output" / "routing.csv", dtype=str,
-                          keep_default_na=False)
     if full:
         import sys
         sys.path.insert(0, str(FC))
         from pipeline import load_pack, prep
-        from store_resolver import build_store_tables, resolve_store_ids
         fb, lab, taxx, st_, cal_ = load_pack(DATA)
         res = prep(fb, st_, cal_)
         pred = pd.read_csv(ROOT / "submission" / "R5_predictions.csv", dtype=str,
                            keep_default_na=False)
         m = res.merge(pred, on="feedback_id", how="left")
-        m = m.merge(stores[["store_id", "region", "store_name"]],
+        m = m.merge(stores[["store_id", "region", "store_name", "format"]],
                     left_on="store_id_eff", right_on="store_id", how="left")
-        m["sev_w"] = m.severity.map({"low": 1, "medium": 2, "high": 3, "critical": 4})
-        agg = (m.groupby(["week_start", "region", "issue_type_id", "severity",
-                          "actionable"]).size().rename("n").reset_index())
-        stn = (m.groupby(["week_start", "region", "issue_type_id"])
-               .agg(stores_n=("store_name", lambda s: s.dropna().nunique()))
-               .reset_index())
+        agg = (m.groupby(["week_start", "store_region", "issue_type_id",
+                          "severity", "actionable"])
+               .size().rename("n").reset_index()
+               .rename(columns={"store_region": "region"}))
+        chan = (m.groupby(["week_start", "channel"]).size().rename("n")
+                .reset_index())
+        sagg = (m[m.store_id_eff != ""]
+                .groupby(["week_start", "store_id_eff", "issue_type_id",
+                          "severity", "actionable"])
+                .size().rename("n").reset_index()
+                .rename(columns={"store_id_eff": "store_id"}))
         ev = fb
     else:
         agg = pd.read_csv(DEMO / "weekly_agg.csv", dtype=str, keep_default_na=False)
-        agg["n"] = agg.n.astype(int)
-        stn = pd.read_csv(DEMO / "weekly_stores.csv", dtype=str, keep_default_na=False)
-        stn["stores_n"] = stn.stores_n.astype(int)
+        chan = pd.read_csv(DEMO / "weekly_channel.csv", dtype=str, keep_default_na=False)
+        sagg = pd.read_csv(DEMO / "weekly_store_agg.csv", dtype=str, keep_default_na=False)
         ev = pd.read_csv(DEMO / "evidence.csv", dtype=str, keep_default_na=False)
         fb = ev
-    return full, stores, cal, tax, flags, routing, agg, stn, ev
+        m = None
+    for df in (agg, chan, sagg):
+        df["n"] = df.n.astype(int)
+    return full, stores, cal, tax, flags, agg, chan, sagg, ev, m
 
 
-FULL, stores, cal, tax, flags, routing, agg, stn, ev = load()
+FULL, stores, cal, tax, flags, agg, chan, sagg, ev, m = load()
 owner = dict(zip(tax.issue_type_id, tax.owner_function))
 tname = dict(zip(tax.issue_type_id, tax.issue_type))
-SEV_W = {"low": 1, "medium": 2, "high": 3, "critical": 4}
-weeks = list(cal.week_start)
-page = st.sidebar.radio("View", ["Executive dashboard", "Early warning centre",
-                                 "Regional brief", "Action router"])
+floor = dict(zip(tax.issue_type_id, tax.policy_severity_floor))
+store_name = dict(zip(stores.store_id, stores.store_name))
+store_region = dict(zip(stores.store_id, stores.region))
+store_format = dict(zip(stores.store_id, stores.format))
+cal_idx = cal.set_index("week_start")
+label_of = {r.week_start: f"Week {int(r.week_index)}" for r in cal.itertuples()}
+ws_of = {v: k for k, v in label_of.items()}
+week_labels = [label_of[w] for w in cal.week_start]
 
-if page == "Executive dashboard":
-    st.title("Saffron Voice-of-Store — executive dashboard")
-    wk = st.selectbox("Week", weeks, index=len(weeks) - 1)
-    a = agg[agg.week_start == wk]
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Feedback records (week)", int(a.n.sum()))
-    c2.metric("Actionable issues (week)", int(a[a.actionable == "1"].n.sum()))
-    c3.metric("High/critical (week)",
-              int(a[a.severity.isin(["high", "critical"])].n.sum()))
-    c4.metric("Emerging flags (week)",
-              int((flags.as_of_week_start == wk).sum()))
-    st.subheader("Severity-weighted issue volume by region")
-    a2 = a[a.actionable == "1"].copy()
-    a2["w"] = a2.n * a2.severity.map(SEV_W).fillna(1)
-    piv = a2.groupby(["region", "issue_type_id"]).w.sum().unstack(fill_value=0)
-    st.dataframe(piv, use_container_width=True)
-    st.subheader("Weekly actionable volume (chain)")
-    trend = (agg[(agg.actionable == "1")].groupby("week_start").n.sum()
-             .reindex(weeks, fill_value=0))
-    st.line_chart(trend)
 
-elif page == "Early warning centre":
-    st.title("Early warning centre")
-    wk = st.selectbox("Week", sorted(set(flags.as_of_week_start)),
-                      index=len(set(flags.as_of_week_start)) - 1)
-    sel = flags[flags.as_of_week_start == wk]
-    st.caption(f"{len(sel)} flags raised for this week (budget ≤3/week).")
+def week_dates(ws: str) -> str:
+    r = cal_idx.loc[ws]
+    return f"{label_of[ws]} · {r.week_start} to {r.week_end}"
+
+
+def week_selector(label: str, options_ws: list[str] | None = None,
+                  default_last: bool = True) -> str:
+    opts = options_ws if options_ws is not None else list(cal.week_start)
+    labels = [label_of[w] for w in opts]
+    idx = len(labels) - 1 if default_last else 0
+    lab = st.selectbox(label, labels, index=idx,
+                       help="Weeks follow week_calendar.csv; dates shown in captions.")
+    return ws_of[lab]
+
+
+def donut(rows: list[tuple[str, int, str]], alt: str, height: int = 300) -> None:
+    data = [{"name": n, "value": v,
+             "itemStyle": {"color": c}} for n, v, c in rows]
+    st.echarts_chart({
+        "tooltip": {"trigger": "item"},
+        "legend": {"bottom": 0, "type": "scroll"},
+        "series": [{"type": "pie", "radius": ["42%", "68%"],
+                    "center": ["50%", "44%"], "avoidLabelOverlap": True,
+                    "label": {"formatter": "{d}%"},
+                    "data": data}],
+    }, height=height, alt=alt)
+
+
+def hbar(df: pd.DataFrame, alt: str, name_col: str = "name",
+         value_col: str = "value") -> None:
+    st.echarts_chart({
+        "tooltip": {"trigger": "axis"},
+        "grid": {"left": 8, "right": 24, "top": 8, "bottom": 8,
+                 "containLabel": True},
+        "xAxis": {"type": "value"},
+        "yAxis": {"type": "category",
+                  "data": df[name_col].tolist(),
+                  "inverse": True},
+        "series": [{"type": "bar", "encode": {"x": value_col, "y": name_col},
+                    "itemStyle": {"color": "#17866A", "borderRadius": 4}}],
+        "dataset": {"source": df.rename(columns={name_col: "name",
+                                                 value_col: "value"})},
+    }, height=max(220, 60 + 22 * len(df)), alt=alt)
+
+
+def weekly_line(df: pd.DataFrame, y_col: str, alt: str) -> None:
+    st.echarts_chart({
+        "tooltip": {"trigger": "axis"},
+        "grid": {"left": 8, "right": 16, "top": 12, "bottom": 24,
+                 "containLabel": True},
+        "xAxis": {"type": "category"},
+        "yAxis": {"type": "value"},
+        "series": [{"type": "line", "smooth": True, "showSymbol": False,
+                    "lineStyle": {"width": 3, "color": "#17866A"},
+                    "areaStyle": {"opacity": 0.08, "color": "#17866A"},
+                    "encode": {"x": "week", "y": y_col}}],
+        "dataset": {"source": df},
+    }, height=300, alt=alt)
+
+
+def sev_weighted(a: pd.DataFrame) -> pd.DataFrame:
+    a2 = a.copy()
+    a2["w"] = a2.n * a2.severity.map(SEV_W)
+    return a2
+
+
+def agg_week(ws: str) -> pd.DataFrame:
+    return agg[agg.week_start == ws]
+
+
+def prev_ws(ws: str) -> str | None:
+    order = list(cal.week_start)
+    i = order.index(ws)
+    return order[i - 1] if i > 0 else None
+
+
+# ---------------------------------------------------------------- sidebar
+with st.sidebar:
+    st.markdown("**:material/monitoring: Saffron Pulse**")
+    st.caption("Retail feedback intelligence and early warning")
+    page = st.selectbox("Navigate", PAGES)
+    st.caption("Data source: " +
+               ("full pack and live submission outputs" if FULL
+                else "committed demo bundle (cloud deployment)"))
+
+
+def metric_delta(ws: str, value_fn) -> tuple[int | None, str]:
+    p = prev_ws(ws)
+    if p is None:
+        return None, "first reporting week"
+    return value_fn(ws) - value_fn(p), "vs previous week"
+
+
+# ---------------------------------------------------------------- overview
+if page == "Overview":
+    st.title("Overview", anchor=False, icon=":material/insights:")
+    st.caption("Weekly pulse of customer and staff feedback across Saffron Retail.")
+    ws = week_selector("Reporting week")
+    st.caption(week_dates(ws))
+    a = agg_week(ws)
+    act = a[a.actionable == "1"]
+    hi = a[a.severity.isin(["high", "critical"])]
+
+    def total(x): return int(x.n.sum())
+    d1, _ = metric_delta(ws, lambda w: int(agg_week(w).n.sum()))
+    d2, _ = metric_delta(ws, lambda w: int(agg_week(w)[agg_week(w).actionable == "1"].n.sum()))
+    d3, _ = metric_delta(ws, lambda w: int(agg_week(w)[agg_week(w).severity.isin(["high", "critical"])].n.sum()))
+    d4, _ = metric_delta(ws, lambda w: int((flags.as_of_week_start == w).sum()))
+    trend_vals = [int(agg[(agg.week_start == w) & (agg.actionable == "1")].n.sum())
+                  for w in cal.week_start]
+    with st.container(horizontal=True):
+        st.metric("Feedback records", total(a), d1, border=True,
+                  delta_description="vs previous week")
+        st.metric("Actionable issues", total(act), d2, border=True,
+                  delta_description="vs previous week",
+                  chart_data=trend_vals, chart_type="line")
+        st.metric("High or critical", total(hi), d3, border=True,
+                  delta_description="vs previous week")
+        st.metric("Emerging flags", int((flags.as_of_week_start == ws).sum()),
+                  d4, border=True, delta_description="vs previous week")
+
+    top_issues = (act.groupby("issue_type_id").n.sum()
+                  .sort_values(ascending=False))
+    donut_rows, rest = [], int(top_issues.iloc[8:].sum() if len(top_issues) > 8 else 0)
+    for i, (it, n) in enumerate(top_issues.head(8).items()):
+        donut_rows.append((tname.get(it, it), int(n), CAT_COLORS[i % len(CAT_COLORS)]))
+    if rest:
+        donut_rows.append(("Other issues", rest, "#B7C4BC"))
+    sev_rows = [(s.title(), int(a[a.severity == s].n.sum()), SEV_COLOR[s])
+                for s in ["critical", "high", "medium", "low"]]
+    chan_rows = [(c.replace("_", " ").title(),
+                  int(chan[(chan.week_start == ws) & (chan.channel == c)].n.sum()),
+                  CAT_COLORS[i % len(CAT_COLORS)])
+                 for i, c in enumerate(sorted(chan.channel.unique()))]
+    weekly = pd.DataFrame({"week": week_labels})
+    weekly["actionable"] = [int(agg[(agg.week_start == w) & (agg.actionable == "1")].n.sum())
+                            for w in cal.week_start]
+
+    c1, c2 = st.columns(2, gap="medium")
+    with c1:
+        with st.container(border=True):
+            st.markdown("**Problem distribution**")
+            st.caption("Share of actionable reports by issue category")
+            donut(donut_rows,
+                  alt=f"Issue mix for {label_of[ws]}; largest share is "
+                      f"{donut_rows[0][0] if donut_rows else 'none'}")
+    with c2:
+        with st.container(border=True):
+            st.markdown("**Severity distribution**")
+            st.caption("All records this week, by predicted severity")
+            donut(sev_rows, alt=f"Severity mix for {label_of[ws]}; "
+                                f"{sev_rows[0][1]} critical records")
+    c3, c4 = st.columns(2, gap="medium")
+    with c3:
+        with st.container(border=True):
+            st.markdown("**Feedback channel distribution**")
+            st.caption("Where this week's feedback came from")
+            donut(chan_rows, alt=f"Channel mix for {label_of[ws]}; largest channel is "
+                                 f"{chan_rows[0][0] if chan_rows else 'none'}")
+    with c4:
+        with st.container(border=True):
+            st.markdown("**Weekly actionable trend**")
+            st.caption("Chain-wide actionable issues, all reporting weeks")
+            weekly_line(weekly, "actionable",
+                        alt="Weekly actionable issues across all reporting weeks")
+    with st.container(border=True):
+        st.markdown("**Critical issues needing attention**")
+        st.caption("Policy-floor high categories with the most reports this week")
+        floors_hi = [it for it in top_issues.index if floor.get(it) in ("high", "critical")]
+        if floors_hi:
+            for it in floors_hi[:3]:
+                st.markdown(f":red-badge[{tname.get(it, it)}] "
+                            f"**{int(top_issues[it])} reports** · "
+                            f"owner {owner.get(it, '?')}")
+        else:
+            st.caption("No policy-high categories among this week's top issues.")
+
+# ------------------------------------------------------- store intelligence
+elif page == "Store intelligence":
+    st.title("Store intelligence", anchor=False, icon=":material/storefront:")
+    st.caption("Store-level issue pressure for the selected reporting week.")
+    ws = week_selector("Reporting week")
+    st.caption(week_dates(ws))
+    s = sagg[(sagg.week_start == ws) & (sagg.actionable == "1")].copy()
+    per = (s.groupby("store_id")
+           .agg(reports=("n", "sum"),
+                sev=("severity", lambda x: sum(int(n_) * SEV_W.get(v, 1)
+                                               for v, n_ in zip(x, s.loc[x.index, "n"]))),
+                hi=("n", lambda x: int(x[s.loc[x.index, "severity"]
+                                        .isin(["high", "critical"])].sum())))
+           .reset_index())
+    if per.empty:
+        st.caption("No store-attributed actionable records for this week.")
+    else:
+        per["name"] = per.store_id.map(store_name).fillna(per.store_id)
+        q_hi, q_lo = per.sev.quantile([0.66, 0.33])
+        per["risk"] = per.sev.map(
+            lambda v: "High" if v >= q_hi else ("Medium" if v >= q_lo else "Low"))
+        top = per.sort_values("sev", ascending=False).head(12)
+        with st.container(border=True):
+            st.markdown("**Severity-weighted issue pressure, top stores**")
+            st.caption("Actionable reports weighted by severity for this week")
+            hbar(top[["name", "sev"]].rename(columns={"sev": "value"}),
+                 alt=f"Store issue pressure for {label_of[ws]}; highest is "
+                     f"{top.iloc[0].name}")
+        riskiest = per[per.risk == "High"].sort_values("sev", ascending=False)
+        with st.container(border=True):
+            st.markdown("**Riskiest stores this week**")
+            st.caption("Risk tiers derive from this week's severity-weighted "
+                       "score distribution")
+            for r in riskiest.head(3).itertuples():
+                st.markdown(f":orange-badge[High risk] **{r.name}** "
+                            f"({store_region.get(r.store_id, '?')} · "
+                            f"{store_format.get(r.store_id, '?')}) — "
+                            f"{int(r.reports)} actionable reports, "
+                            f"{int(r.hi)} high or critical")
+        show = per.sort_values("sev", ascending=False).head(15)
+        show["region"] = show.store_id.map(store_region)
+        show["format"] = show.store_id.map(store_format)
+        st.dataframe(show[["name", "region", "format", "reports", "hi", "sev", "risk"]],
+                     hide_index=True,
+                     alt="Store-level actionable reports and risk tiers for the week")
+
+# ---------------------------------------------------------- emerging alerts
+elif page == "Emerging alerts":
+    st.title("Emerging alerts", anchor=False, icon=":material/notification_important:")
+    st.caption("Causal early-warning flags: at most three per week, each backed "
+               "by that week's evidence.")
+    flag_weeks = sorted(set(flags.as_of_week_start))
+    ws = week_selector("Reporting week", options_ws=flag_weeks)
+    st.caption(week_dates(ws))
+    sel = flags[flags.as_of_week_start == ws]
+    if sel.empty:
+        st.caption("No flags were raised for this week.")
     for r in sel.itertuples():
-        store = stores[stores.store_id == r.store_id]
-        sname = store.iloc[0].store_name if len(store) else r.store_id
-        region = store.iloc[0].region if len(store) else "?"
-        st.error(f"**{tname.get(r.issue_type_id, r.issue_type_id)}** at {sname} "
-                 f"({region}) — confidence {r.confidence}. Owner: "
-                 f"{owner.get(r.issue_type_id, '?')}")
-        ids = [i for i in str(r.evidence_feedback_ids).split(";") if i]
-        rows = ev[ev.feedback_id.isin(ids)]
-        st.dataframe(rows[["feedback_id", "channel", "created_at", "text"]].head(6),
-                     use_container_width=True)
+        with st.container(border=True):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**:material/campaign: "
+                            f"{tname.get(r.issue_type_id, r.issue_type_id)}** — "
+                            f"{store_name.get(r.store_id, r.store_id)}")
+                st.markdown(f":orange-badge[policy floor: "
+                            f"{floor.get(r.issue_type_id, '?')}] "
+                            f":red-badge[Emerging]", text_alignment="right")
+            st.caption(f"Owner **{owner.get(r.issue_type_id, '?')}** · "
+                       f"confidence **{float(r.confidence):.0%}** · "
+                       f"region **{store_region.get(r.store_id, '?')}** · "
+                       f"{week_dates(r.as_of_week_start)}")
+            ids = [i for i in str(r.evidence_feedback_ids).split(";") if i]
+            rows = ev[ev.feedback_id.isin(ids)]
+            with st.expander(f"Evidence records ({len(rows)} cited)",
+                             icon=":material/proof_of_concept:"):
+                st.dataframe(rows[["feedback_id", "channel", "created_at", "text"]],
+                             hide_index=True,
+                             alt="Feedback records cited as evidence for this alert")
 
-elif page == "Regional brief":
-    st.title("Regional weekly brief")
-    regions = sorted(stores.region.unique())
-    region = st.selectbox("Region", regions)
-    wk = st.selectbox("Week", weeks, index=len(weeks) - 1)
-    md = FC / "output" / "briefs" / f"{wk}_{region}.md"
-    st.markdown(md.read_text(encoding="utf-8") if md.exists()
-                else "Brief not generated for this week; run FULL_CODE/briefs.py.")
+# --------------------------------------------------------- feedback explorer
+elif page == "Feedback explorer":
+    st.title("Feedback explorer", anchor=False, icon=":material/search:")
+    st.caption("Search and filter the feedback records behind this week's "
+               "emerging alerts.")
+    ws = week_selector("Reporting week", options_ws=sorted(set(flags.as_of_week_start)))
+    st.caption(week_dates(ws))
+    ids = {i for r in flags[flags.as_of_week_start == ws].itertuples()
+           for i in str(r.evidence_feedback_ids).split(";") if i}
+    rows = ev[ev.feedback_id.isin(ids)].copy()
+    q = st.text_input("Search feedback text")
+    chans = sorted(rows.channel.unique()) if len(rows) else []
+    picked = st.pills("Channels", chans, selection_mode="multi") if chans else []
+    if q:
+        rows = rows[rows.text.str.lower().str.contains(q.lower(), regex=False)]
+    if picked:
+        rows = rows[rows.channel.isin(picked)]
+    st.caption(f"{len(rows)} of {len(ids)} cited records match the filters.")
+    st.dataframe(rows[["feedback_id", "channel", "created_at", "text"]],
+                 hide_index=True,
+                 column_config={"text": st.column_config.TextColumn(
+                     "Feedback text", width="large")},
+                 alt="Cited feedback records matching the current search and filters")
 
-else:
-    st.title("Action router")
-    sev = st.selectbox("Severity", ["critical", "high", "medium", "low"])
-    wk = st.selectbox("Week", weeks, index=len(weeks) - 1)
-    a = agg[(agg.week_start == wk) & (agg.severity == sev)
-            & (agg.actionable == "1")]
-    stn_w = stn[stn.week_start == wk]
-    counts = (a.groupby("issue_type_id").n.sum().rename("n").reset_index())
-    counts = counts.merge(
-        stn_w.groupby("issue_type_id").stores_n.max().reset_index(),
-        on="issue_type_id", how="left").sort_values("n", ascending=False)
-    counts.insert(1, "issue", counts.issue_type_id.map(tname))
+# ------------------------------------------------------------- action centre
+elif page == "Action centre":
+    st.title("Action centre", anchor=False, icon=":material/checklist:")
+    st.caption("Routable issues for the selected week, grouped by severity and "
+               "owning department.")
+    sev = st.segmented_control("Severity", ["critical", "high", "medium", "low"],
+                               default="high", required=True)
+    ws = week_selector("Reporting week")
+    st.caption(week_dates(ws))
+    a = agg_week(ws)
+    a = a[(a.severity == sev) & (a.actionable == "1")]
+    counts = (a.groupby("issue_type_id").n.sum().rename("reports")
+              .reset_index().sort_values("reports", ascending=False))
+    counts["issue"] = counts.issue_type_id.map(tname)
     counts["owner"] = counts.issue_type_id.map(owner)
-    st.dataframe(counts, use_container_width=True)
-    st.caption("Escalation rule: critical same-day, high 24h, medium weekly "
-               "queue, low routine batch; policy floors keep safety/allergen/"
-               "hygiene/misconduct classes at high or above.")
+    st.caption(f"{int(counts.reports.sum())} actionable records at "
+               f"**{sev}** severity this week.")
+    if counts.empty:
+        st.caption("No actionable records at this severity for this week.")
+    else:
+        st.dataframe(counts[["issue", "owner", "reports"]], hide_index=True,
+                     alt=f"{sev.title()} severity actionable issues, grouped by "
+                         f"category and owner for {label_of[ws]}")
+    st.caption("Escalation rule: critical same-day · high within 24 hours · "
+               "medium into this week's department queue · low into the routine "
+               "batch · non-actionable feedback raises no ticket. Safety, "
+               "allergen, hygiene and misconduct categories are policy-high "
+               "regardless of volume.")
+
+# ---------------------------------------------------------- regional reports
+elif page == "Regional reports":
+    st.title("Regional reports", anchor=False, icon=":material/article:")
+    st.caption("The generated one-page regional brief for the selected week.")
+    region = st.selectbox("Region", sorted(stores.region.unique()))
+    ws = week_selector("Reporting week")
+    st.caption(week_dates(ws))
+    md = FC / "output" / "briefs" / f"{ws}_{region}.md"
+    with st.container(border=True):
+        st.markdown(md.read_text(encoding="utf-8") if md.exists()
+                    else "Brief not generated for this week; run "
+                         "FULL_CODE/briefs.py.")
+    a = sev_weighted(agg_week(ws))
+    reg = (a[a.actionable == "1"].groupby("region").w.sum()
+           .rename("value").reset_index()
+           .rename(columns={"region": "name"})).sort_values("value",
+                                                            ascending=False)
+    with st.container(border=True):
+        st.markdown("**Severity-weighted issue pressure by region**")
+        st.caption("Actionable reports weighted by severity, this week")
+        hbar(reg, alt=f"Regional issue pressure for {label_of[ws]}; highest region "
+                      f"is {reg.iloc[0].name if len(reg) else 'none'}")
+
+# ------------------------------------------------------- model trust centre
+elif page == "Model trust centre":
+    st.title("Model trust centre", anchor=False, icon=":material/verified:")
+    st.caption("Evaluation results from the official scorer on the public "
+               "labels; no metric is invented or hard-coded.")
+    ps_path = FC / "output" / "precision_statement.md"
+    metrics: dict[str, str] = {}
+    if ps_path.exists():
+        for line in ps_path.read_text(encoding="utf-8").splitlines():
+            for key, pat in [
+                ("Actionable precision", r"Of (\d+) records.*? (\d+\.\d)% truly were"),
+                ("High/critical precision", r"AND high/critical, (\d+\.\d)%"),
+                ("High/critical recall", r"recall of true high/critical records: (\d+\.\d)%"),
+            ]:
+                mt = re.search(pat, line, flags=re.I)
+                if mt:
+                    metrics[key] = f"{mt.group(mt.lastindex)}%"
+    sj = ROOT / "score.json"
+    if sj.exists():
+        try:
+            s = json.loads(sj.read_text(encoding="utf-8"))
+            metrics["Classification score"] = f"{s['classification_score']:.3f}"
+            metrics["Lead score"] = f"{s['lead_score']:.3f}"
+            metrics["Primary score"] = f"{s['primary_score']:.3f}"
+        except Exception:  # noqa: BLE001
+            st.caption("score.json present but unreadable; rerun evaluate.py.")
+    if metrics:
+        with st.container(horizontal=True):
+            for k, v in metrics.items():
+                st.metric(k, v, border=True)
+        st.caption("Sources: FULL_CODE/output/precision_statement.md and "
+                   "score.json, both produced by evaluate.py.")
+        st.badge("Evaluated on public labels", icon=":material/verified:",
+                 color="green")
+    else:
+        st.info("Run evaluate.py and FULL_CODE/briefs.py to populate the "
+                "precision statement and score metrics for this view.",
+                icon=":material/info:")

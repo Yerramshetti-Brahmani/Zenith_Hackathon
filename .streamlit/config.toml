@@ -1,0 +1,38 @@
+# Saffron Pulse — locked light theme (Streamlit reads this from the repo root).
+[theme]
+base = "light"
+primaryColor = "#17866A"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F7F8F5"
+textColor = "#202824"
+borderColor = "#E2E7E2"
+linkColor = "#17866A"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@600;700&display=swap"
+baseRadius = "10px"
+buttonRadius = "8px"
+showWidgetBorder = true
+showSidebarBorder = true
+paddingTop = "1.25rem"
+paddingBottom = "2rem"
+baseFontSize = 15
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+headingFontSizes = ["30px", "22px", "18px", "15px", "13px", "12px"]
+headingFontWeights = [700, 600, 600, 500, 500, 500]
+chartCategoricalColors = ["#17866A", "#123D32", "#E7A23B", "#D9534F", "#89938D", "#202824", "#3E8E75", "#B7C4BC", "#5F8F80", "#2E5A4C"]
+dataframeHeaderBackgroundColor = "#F7F8F5"
+dataframeHeaderTextColor = "#123D32"
+dataframeBorderColor = "#E2E7E2"
+
+[theme.sidebar]
+backgroundColor = "#123D32"
+secondaryBackgroundColor = "#1B4A3C"
+textColor = "#F7F8F5"
+primaryColor = "#2FB08C"
+linkColor = "#9BD8C3"
+borderColor = "#24594C"
+codeTextColor = "#F7F8F5"
+codeBackgroundColor = "#1B4A3C"
+paddingTop = "1rem"
+paddingBottom = "1.5rem"
