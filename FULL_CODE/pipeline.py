@@ -29,10 +29,10 @@ from sklearn.metrics import f1_score
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store_resolver import build_store_tables, resolve_store_ids  # noqa: E402
+from actionability import classify_actionable  # noqa: E402
 
 SEV_ORDER = ["low", "medium", "high", "critical"]
 CHANNELS = ["online_review", "in_app", "staff_shift_note", "call_centre_ticket"]
-ROUTE_FREE_TYPES = {f"IT{i}" for i in range(23, 30)}  # IT23..IT29 routable w/o store
 CRITICAL_CUES = [
     "allergic reaction", "hospital", "ambulance", "swelling", "difficulty breathing",
     "vomit", "food poisoning", "rat bit", "bite", "injur", "bleeding", "fell on",
@@ -182,9 +182,15 @@ def main() -> None:
                             va.known_store.values)
     fa, fa_m = fit_actionable(tr.norm_text.values, tr.actionable.astype(int).values,
                               tr.channel.values)
-    act_va = fa_m.predict(fa.transform(va.norm_text.values, va.channel.values))
-    act_va = [0 if p.startswith("NI") else (1 if (k or p in ROUTE_FREE_TYPES) else int(q))
-              for p, k, q in zip(pred_va, va.known_store.values, act_va)]
+    act_va_probs = fa_m.predict_proba(
+        fa.transform(va.norm_text.values, va.channel.values)
+    )[:, 1]
+    act_va = [
+        classify_actionable(p, txt, bool(k), float(q))["actionable"]
+        for p, txt, k, q in zip(
+            pred_va, va.norm_text.values, va.known_store.values, act_va_probs
+        )
+    ]
     cls = (0.5 * f1_score(va.issue_type_id, pred_va, average="macro")
            + 0.25 * f1_score(va.severity, sev_va, average="weighted")
            + 0.25 * f1_score(va.actionable.astype(int), act_va))
@@ -209,8 +215,12 @@ def main() -> None:
     pt = res.norm_text.map(lambda k: mapping[k][0]).values
     pa = res.norm_text.map(lambda k: mapping[k][1]).values
     sev = apply_severity(pt, floors, modes, res.norm_text.values, res.known_store.values)
-    act = [0 if p.startswith("NI") else (1 if (k or p in ROUTE_FREE_TYPES) else int(q >= 0.5))
-           for p, k, q in zip(pt, res.known_store.values, pa)]
+    act = [
+        classify_actionable(p, txt, bool(k), float(q))["actionable"]
+        for p, txt, k, q in zip(
+            pt, res.norm_text.values, res.known_store.values, pa
+        )
+    ]
     out = pd.DataFrame({"feedback_id": res.feedback_id, "issue_type_id": pt,
                         "severity": sev, "actionable": act})
     out.to_csv(a.out, index=False)
