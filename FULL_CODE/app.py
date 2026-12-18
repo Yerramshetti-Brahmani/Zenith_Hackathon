@@ -97,8 +97,11 @@ week_labels = [label_of[w] for w in cal.week_start]
 
 
 def week_dates(ws: str) -> str:
-    r = cal_idx.loc[ws]
-    return f"{label_of[ws]} · {r.week_start} to {r.week_end}"
+    row = cal_idx.loc[ws]
+    end = row["week_end"]
+    if hasattr(end, "iloc"):
+        end = end.iloc[0]
+    return f"{label_of[ws]} · {ws} to {end}"
 
 
 def week_selector(label: str, options_ws: list[str] | None = None,
@@ -346,7 +349,7 @@ elif page == "Emerging alerts":
             ids = [i for i in str(r.evidence_feedback_ids).split(";") if i]
             rows = ev[ev.feedback_id.isin(ids)]
             with st.expander(f"Evidence records ({len(rows)} cited)",
-                             icon=":material/proof_of_concept:"):
+                             icon=":material/fact_check:"):
                 st.dataframe(rows[["feedback_id", "channel", "created_at", "text"]],
                              hide_index=True,
                              alt="Feedback records cited as evidence for this alert")
