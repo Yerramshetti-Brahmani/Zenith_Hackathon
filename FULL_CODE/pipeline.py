@@ -74,12 +74,14 @@ def prep(fb: pd.DataFrame, stores: pd.DataFrame, cal: pd.DataFrame) -> pd.DataFr
     tables = build_store_tables(stores)
     res = resolve_store_ids(fb, tables)
     exposed_stores = add_store_exposure(stores).set_index("store_id")
-    res["store_exposure"] = res.store_id_eff.map(
-        exposed_stores["store_exposure"].to_dict()
-    )
-    res["exposure_basis"] = res.store_id_eff.map(
-        exposed_stores["exposure_basis"].to_dict()
-    ).fillna("unavailable")
+    for column in (
+        "footfall_exposure",
+        "square_feet_exposure",
+        "store_exposure",
+        "exposure_basis",
+    ):
+        res[column] = res.store_id_eff.map(exposed_stores[column].to_dict())
+    res["exposure_basis"] = res["exposure_basis"].fillna("unavailable")
     res["created_at"] = pd.to_datetime(res.created_at)
     monday = res.created_at - pd.to_timedelta(res.created_at.dt.weekday, unit="D")
     res["week_start"] = monday.dt.strftime("%Y-%m-%d")

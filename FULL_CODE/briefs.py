@@ -22,7 +22,7 @@ import pandas as pd
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store_resolver import build_store_tables, resolve_store_ids  # noqa: E402
-from store_normalization import add_store_exposure  # noqa: E402
+from store_normalization import regional_normalised_volume  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(__file__).resolve().parent / "output"
@@ -61,10 +61,6 @@ def main() -> None:
     m = m.merge(stores[["store_id", "region", "store_name",
                         "size_sqft", "avg_weekly_footfall"]],
                 left_on="store_id_eff", right_on="store_id", how="left")
-    exposed_stores = add_store_exposure(stores).set_index("store_id")
-    m["store_exposure"] = m.store_id_eff.map(
-        exposed_stores["store_exposure"].to_dict()
-    )
     flag_keys = set(zip(flags.as_of_week_start, flags.store_id, flags.issue_type_id))
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -73,66 +69,93 @@ def main() -> None:
     weeks = list(cal.week_start)
     regions = sorted(stores.region.unique())
     prev_counts: dict[str, int] = {}
+
+    def regional_metrics(frame: pd.DataFrame) -> pd.DataFrame:
+        counts = (frame.groupby(["issue_type_id", "store_id_eff"]).norm
+                  .nunique().rename("n").reset_index())
+        return regional_normalised_volume(counts, stores)
+
     for wi, ws in enumerate(weeks):
         wk = m[(m.week_start == ws) & (m.actionable == "1")
                & m.issue_type_id.str.startswith("IT")]
         prev = (m[(m.week_start == weeks[wi - 1]) & (m.actionable == "1")
                   & m.issue_type_id.str.startswith("IT")]
                 if wi else wk.iloc[0:0])
+        wk_metrics = regional_metrics(wk)
+        prev_metrics = regional_metrics(prev)
         for region in regions:
-            wkr, prr = wk[wk.region == region], prev[prev.region == region]
+            wkr = wk[wk.region == region]
             cur = wkr.groupby("issue_type_id").norm.nunique()
-            old = prr.groupby("issue_type_id").norm.nunique()
+            cur_metrics = (wk_metrics[wk_metrics.region == region]
+                           .set_index("issue_type_id"))
+            old_metrics = (prev_metrics[prev_metrics.region == region]
+                           .set_index("issue_type_id"))
             ranked = []
             for it, n in cur.items():
                 sev = wkr[wkr.issue_type_id == it].severity.iloc[0]
                 hit_rows = wkr[wkr.issue_type_id == it]
                 stores_hit = sorted(hit_rows.store_name.dropna().unique())
-                hit_store_ids = sorted(hit_rows.store_id_eff.dropna().unique())
-                exposure = sum(
-                    exposed_stores.loc[sid, "store_exposure"]
-                    for sid in hit_store_ids
-                    if sid in exposed_stores.index
-                    and pd.notna(exposed_stores.loc[sid, "store_exposure"])
-                )
-                normalised_n = (n * 10_000 / exposure
-                                if exposure > 0 else None)
+                metric = cur_metrics.loc[it] if it in cur_metrics.index else None
+                old_metric = old_metrics.loc[it] if it in old_metrics.index else None
+                volume_parts = []
+                if metric is not None and pd.notna(metric.footfall_rate_per_10k):
+                    volume_parts.append(
+                        f"{metric.footfall_rate_per_10k:.1f} per 10k average "
+                        f"weekly footfall ({metric.footfall_count:.0f} reports / "
+                        f"{metric.footfall_exposure:.0f} visits)"
+                    )
+                if metric is not None and pd.notna(metric.square_feet_rate_per_10k):
+                    volume_parts.append(
+                        f"{metric.square_feet_rate_per_10k:.1f} per 10k sq ft "
+                        f"({metric.square_feet_count:.0f} reports / "
+                        f"{metric.square_feet_exposure:.0f} sq ft; stores without "
+                        "footfall metadata)"
+                    )
+                if metric is not None and metric.raw_fallback_count > 0:
+                    volume_parts.append(
+                        f"{metric.raw_fallback_count:.0f} raw-count fallback "
+                        "reports (no usable exposure)"
+                    )
+                volume_text = f"{n} distinct reports"
+                if volume_parts:
+                    volume_text += "; " + "; ".join(volume_parts)
+                else:
+                    volume_text += "; no usable exposure denominator"
+
                 emerging = any((ws, s, it) in flag_keys
                                for s in wkr[wkr.issue_type_id == it].store_id_eff)
-                old_hit_rows = prr[prr.issue_type_id == it]
-                old_store_ids = sorted(old_hit_rows.store_id_eff.dropna().unique())
-                old_exposure = sum(
-                    exposed_stores.loc[sid, "store_exposure"]
-                    for sid in old_store_ids
-                    if sid in exposed_stores.index
-                    and pd.notna(exposed_stores.loc[sid, "store_exposure"])
-                )
-                old_normalised = (old[it] * 10_000 / old_exposure
-                                  if it in old and old_exposure > 0 else None)
-                ratio = ((normalised_n / old_normalised)
-                         if normalised_n is not None and old_normalised not in (None, 0)
-                         else None)
+                ratio, trend_basis = None, None
+                if metric is not None and old_metric is not None:
+                    for rate_col, basis in (
+                        ("footfall_rate_per_10k", "average weekly footfall"),
+                        ("square_feet_rate_per_10k", "square footage"),
+                    ):
+                        current_rate = metric[rate_col]
+                        previous_rate = old_metric[rate_col]
+                        if pd.notna(current_rate) and pd.notna(previous_rate):
+                            trend_basis = basis
+                            if previous_rate > 0:
+                                ratio = current_rate / previous_rate
+                            break
                 arrow = "new" if ratio is None else (
                     "UP" if ratio >= 1.2 else ("DOWN" if ratio <= 0.8 else "FLAT"))
                 quotes = (wkr[wkr.issue_type_id == it]
                           .sort_values("norm").norm.head(2).tolist())
-                rank_volume = normalised_n if normalised_n is not None else n
-                ranked.append((rank_volume * SEV_W.get(sev, 1), it, n, sev,
-                               stores_hit, arrow, emerging, quotes, normalised_n,
-                               exposure))
+                ranked.append((n * SEV_W.get(sev, 1), it, n, sev,
+                               stores_hit, arrow, emerging, quotes, volume_text,
+                               trend_basis))
             ranked.sort(key=lambda r: (-r[0], r[1]))
             end = cal.loc[cal.week_start == ws, "week_end"].iloc[0]
             lines = [f"# {region} Region — weekly brief ({ws} to {end})", "",
-                     "Top issues this week (severity-weighted, de-duplicated):", ""]
+                     "Top issues this week (severity-weighted by distinct reports; "
+                     "exposure metrics are shown separately):", ""]
             for i, (_, it, n, sev, hits, arrow, emerging, quotes,
-                    normalised_n, exposure) in enumerate(ranked[:5], 1):
-                volume_text = (f"{normalised_n:.1f} reports per 10k exposure"
-                               if normalised_n is not None
-                               else f"{n} distinct reports; raw fallback (metadata unavailable)")
+                    volume_text, trend_basis) in enumerate(ranked[:5], 1):
                 lines.append(f"{i}. **{tname.get(it, it)}** ({it}) — {volume_text}; "
                              f"severity {sev}; stores: {len(hits)}"
                              f"{' (' + ', '.join(hits[:3]) + ')' if hits else ''}; "
                              f"trend {arrow} vs last week"
+                             f"{' (same metric: ' + trend_basis + ')' if trend_basis else ''}"
                              f"{' — **EMERGING: escalate now**' if emerging else ''}")
                 lines.append(f"   - Owner: {owner.get(it, '?')} | "
                              f"{ESCALATION.get(sev, '')}")
